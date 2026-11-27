@@ -1,0 +1,20 @@
+services:
+  app:
+    build: .
+    image: video-translator
+    env_file: .env
+    environment:
+      # fixed inside the container, whatever .env says
+      HOST: 0.0.0.0
+      PORT: 8000
+      DATA_DIR: /app/data
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - app-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  app-data:
