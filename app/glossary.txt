@@ -1,0 +1,20 @@
+# Fixed translations for words the model gets wrong: english = bengali
+# Used in both directions, only when the word appears in the text. Edits apply to the next job.
+clove = লবঙ্গ
+garlic = রসুন
+fennel = মৌরি
+cumin = জিরা
+nigella seed = কালোজিরা
+fenugreek = মেথি
+nutmeg = জায়ফল
+mace = জয়ত্রী
+cardamom = এলাচ
+cinnamon = দারুচিনি
+turmeric = হলুদ
+coriander = ধনে
+black pepper = গোলমরিচ
+bay leaf = তেজপাতা
+ginger = আদা
+saffron = জাফরান
+carom seed = জোয়ান
+asafoetida = হিং
