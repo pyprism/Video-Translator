@@ -10,9 +10,8 @@ RUN apt-get update \
 WORKDIR /app
 
 # CPU-only torch: the default Linux wheels pull several GB of CUDA libraries
-COPY requirements.txt constraints.txt ./
-RUN pip install --no-cache-dir torch torchvision -c constraints.txt --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
-RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
 
 COPY app ./app
 

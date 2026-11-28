@@ -1,0 +1,17 @@
+# Pinned to tested versions. numpy and scipy dropped Python 3.11 in newer releases.
+fastapi==0.143.0
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+python-dotenv==1.2.4
+jinja2==3.1.6
+httpx==0.28.1
+numpy==2.4.6; python_version < "3.12"
+numpy==2.5.3; python_version >= "3.12"
+scipy==1.17.1; python_version < "3.12"
+scipy==1.18.1; python_version >= "3.12"
+torch==2.14.1
+torchvision==0.29.1
+transformers==5.19.0
+easyocr==1.7.2
+opencv-python-headless==5.0.0.93
+pillow==12.3.0
