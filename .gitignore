@@ -1,0 +1,12 @@
+.venv/
+.DS_Store
+data/
+__pycache__/
+*.pyc
+*.mp4
+*.wav
+.requirements.stamp
+.env
+.coverage
+coverage.xml
+junit.xml
