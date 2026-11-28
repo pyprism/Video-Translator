@@ -1,0 +1,40 @@
+<section class="card" {% if t.status in ("queued", "running") %}hx-get="/admin/translations/{{ t.id }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <h2>{{ lang_name }}</h2>
+  {% if t.status in ("queued", "running") %}
+    <progress max="1" value="{{ t.progress }}"></progress>
+    <p class="muted">{{ t.stage }} — {{ (t.progress * 100) | round | int }}%</p>
+  {% elif t.status == "error" %}
+    <p class="err">{{ t.error }}</p>
+  {% else %}
+    {% if skipped %}
+    <p class="err">{{ skipped }} of {{ segments | length }} parts could not be translated and were left
+      {% if item.kind == "image" %}as in the original{% else %}silent{% endif %}.</p>
+    {% endif %}
+    {% if item.kind == "image" %}
+    <img class="full" src="/admin/translations/{{ t.id }}/file" alt="Translated picture">
+    {% else %}
+    <video class="full" src="/admin/translations/{{ t.id }}/file" controls preload="metadata"></video>
+    {% endif %}
+    <p><a class="btn" href="/admin/translations/{{ t.id }}/file?download=true">Download</a></p>
+    {% with share = share %}{% include "_share.html" %}{% endwith %}
+    <details>
+      <summary>Text ({{ segments | length }})</summary>
+      <table>
+        {% for s in segments %}
+        <tr>
+          <td class="muted">{% if s.start is defined %}{{ s.start }}s{% endif %}</td>
+          <td><div dir="auto">{{ s.translated }}</div><small class="muted" dir="auto">{{ s.text }}</small></td>
+        </tr>
+        {% endfor %}
+      </table>
+    </details>
+  {% endif %}
+  {% if t.status in ("queued", "running") %}
+  <p><button class="ghost" hx-post="/admin/translations/{{ t.id }}/cancel" hx-swap="none"
+             hx-disabled-elt="this" hx-confirm="Cancel this translation?">Cancel</button></p>
+  {% endif %}
+  {% if t.status != "running" %}
+  <p><button class="danger" hx-delete="/admin/translations/{{ t.id }}" hx-swap="none"
+             hx-confirm="Delete this translation and its share link?">Delete translation</button></p>
+  {% endif %}
+</section>

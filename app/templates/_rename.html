@@ -1,0 +1,7 @@
+<details class="rename">
+  <summary>Edit title</summary>
+  <form hx-post="/admin/items/{{ item.id }}/title" hx-swap="none" hx-disabled-elt="find button">
+    <input type="text" name="title" value="{{ item.name | title_of }}" maxlength="200" required aria-label="Title">
+    <button>Save</button>
+  </form>
+</details>

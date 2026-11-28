@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ name | title_of }}{% endblock %}
+{% block body %}
+<section class="card">
+  <h1>{{ name | title_of }}</h1>
+  {% if kind == "image" %}
+  <img class="full" src="/s/{{ token }}/file" alt="{{ name | title_of }}">
+  {% else %}
+  <video class="full" src="/s/{{ token }}/file" controls playsinline preload="metadata"></video>
+  <p class="muted">If the video does not play here, download it: some formats are not supported by every browser.</p>
+  {% endif %}
+  <p><a class="btn" href="/s/{{ token }}/file?download=true">Download</a></p>
+</section>
+{% endblock %}

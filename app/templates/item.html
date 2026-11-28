@@ -1,0 +1,34 @@
+{% extends "admin_base.html" %}
+{% block title %}{{ item.name | title_of }} · Video Translator{% endblock %}
+{% block content %}
+<p><a href="/admin">← Library</a></p>
+<section class="card">
+  <h1>{{ item.name | title_of }}</h1>
+  {% include "_rename.html" %}
+  <p class="muted">{{ item.kind }} · {{ item.size | size }} · {{ item.created | date }}</p>
+  {% if item.kind == "image" %}
+  <img class="full" src="/admin/items/{{ item.id }}/file" alt="{{ item.name | title_of }}">
+  {% else %}
+  <video class="full" src="/admin/items/{{ item.id }}/file" controls preload="metadata"></video>
+  <p class="muted">If the video does not play here, download it: some formats are not supported by every browser.</p>
+  {% endif %}
+  <p>
+    <a class="btn" href="/admin/items/{{ item.id }}/file?download=true">Download original</a>
+    <button class="danger" hx-delete="/admin/items/{{ item.id }}" hx-swap="none"
+            hx-confirm="Delete this file, its translations and share links?">Delete</button>
+  </p>
+  <p class="muted">Public link to the original:</p>
+  {% include "_share.html" %}
+</section>
+
+<form class="card" hx-post="/admin/items/{{ item.id }}/translate" hx-swap="none" hx-disabled-elt="find button">
+  <label>Translate to <select name="lang">{% include "_lang_options.html" %}</select></label>
+  <button>Translate</button>
+</form>
+
+{% for ctx in translations %}
+  {% with item = ctx["item"], t = ctx["t"], segments = ctx["segments"], lang_name = ctx["lang_name"], share = ctx["share"], skipped = ctx["skipped"] %}
+    {% include "_translation.html" %}
+  {% endwith %}
+{% endfor %}
+{% endblock %}
