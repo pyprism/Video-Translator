@@ -24,8 +24,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import auth, db, image, jobs, pipeline
+from app import auth, image, jobs, pipeline
 from app.main import app
+from tests import sql
 
 UPLOAD_TMP = tempfile.tempdir      # the app points tempfile at its data folder
 tempfile.tempdir = None            # keep pytest's own files out of it
@@ -43,12 +44,12 @@ def clean_state():
     auth._failures.clear()
     yield
     # no job may outlive its test: it would run after the stubs are removed
-    for row in db.all_("SELECT id FROM translations WHERE status IN ('queued', 'running')"):
+    for row in sql.all_("SELECT id FROM translations WHERE status IN ('queued', 'running')"):
         jobs.cancel(row["id"])
     end = time.time() + 30
     while jobs._current and time.time() < end:
         time.sleep(0.05)
-    db.execute("DELETE FROM items")
+    sql.execute("DELETE FROM items")
 
 
 @pytest.fixture
@@ -111,7 +112,7 @@ def upload(client, path: Path, name: str, lang: str = ""):
 def wait(tid: str, timeout: float = 60):
     end = time.time() + timeout
     while time.time() < end:
-        row = db.one("SELECT * FROM translations WHERE id=?", tid)
+        row = sql.one("SELECT * FROM translations WHERE id=?", tid)
         if row["status"] in ("done", "error"):
             return row
         time.sleep(0.05)
