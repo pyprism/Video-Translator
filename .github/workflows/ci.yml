@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [master, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libfribidi0 fonts-dejavu-core
+      - name: Python packages (CPU torch)
+        run: |
+          pip install -r requirements-dev.txt --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+          playwright install --with-deps chromium
+      - name: Test
+        env:
+          REQUIRE_BROWSER: "1"      # a missing browser fails instead of skipping
+        run: pytest --cov --cov-report=term-missing --cov-report=xml --junitxml=junit.xml
+      - name: Upload coverage to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: python${{ matrix.python-version }}
+          fail_ci_if_error: false
+      - name: Upload test results to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          report_type: test_results
+          files: junit.xml
+          fail_ci_if_error: false
+
+  deploy:
+    runs-on: ubuntu-latest      # the playbook deploys to the runner itself
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0      # the playbook clones this checkout
+      - name: Install Ansible
+        run: pipx install --force ansible-core
+      - name: Deploy twice with the playbook
+        working-directory: deployment
+        run: |
+          cat > "$RUNNER_TEMP/ci.yaml" <<'YAML'
+          vps_host: localhost
+          vps_ssh_user: runner
+          deploy_user: deploy
+          deploy_dir: /opt/video-translator
+          deploy_user_public_key_file: ""
+          app_env:
+            ADMIN_PASSWORD: ci-only-password
+            SECRET_KEY: ci-only-secret-key-0123456789abcdef
+            TS_AUTHKEY:
+            OLLAMA_URL: http://127.0.0.1:9
+          YAML
+          # deploy the commit under test, not what is on GitHub's default branch
+          git branch ci-deploy HEAD
+          sudo git config --system --add safe.directory '*'    # root clones the runner's checkout
+          printf 'git_repo: %s\ngit_version: ci-deploy\n' "$GITHUB_WORKSPACE" >> "$RUNNER_TEMP/ci.yaml"
+          for run in first second; do
+            ansible-playbook -i 'localhost,' -c local deploy.yaml -e @"$RUNNER_TEMP/ci.yaml"
+          done
+          curl --fail --silent http://127.0.0.1:8000/login > /dev/null
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: video-translator:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Validate compose files
+        run: |
+          touch .env
+          docker compose config -q
+          TS_AUTHKEY=ci-only docker compose -f docker-compose.yml -f docker-compose.tailscale.yml config -q
+      - name: Smoke test
+        run: |
+          docker run --rm video-translator:ci python -c "from PIL import features; assert features.check('raqm')"
+          docker run -d --name vt -e ADMIN_PASSWORD=ci-only -p 8000:8000 video-translator:ci
+          curl --fail --silent --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:8000/login > /dev/null
+          docker logs vt
