@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from app import db, pipeline
+from app import pipeline
 from app.main import app
+from tests import sql
 from tests.conftest import wait
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -134,4 +135,25 @@ def test_search_and_cancel(page, png, fake_models, monkeypatch):
     page.get_by_role("button", name="Translate", exact=True).click()
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("p.err", has_text=re.compile("^Cancelled$"))).to_be_visible()
-    assert wait(db.one("SELECT id FROM translations")["id"])["stage"] == "Cancelled"
+    assert wait(sql.one("SELECT id FROM translations")["id"])["stage"] == "Cancelled"
+
+
+def test_deleted_translation_leaves_the_page_and_failed_upload_hides_progress(page, png, fake_models, monkeypatch):
+    def slow(prompt, audio=None):
+        pipeline.CANCEL.wait(60)
+        raise pipeline.Cancelled("Cancelled")
+
+    monkeypatch.setattr(pipeline, "ollama_chat", slow)
+    choose(page, ("bad.txt", b"x" * 200_000))
+    expect(page.get_by_role("alert")).to_contain_text("unsupported file type")
+    expect(page.locator("#upload-progress")).to_be_hidden()
+
+    choose(page, ("pic.png", png.read_bytes()))
+    page.locator(".tile .name", has_text="pic").click()
+    page.get_by_role("button", name="Translate", exact=True).click()
+    cancel = page.get_by_role("button", name="Cancel", exact=True)
+    expect(cancel).to_be_visible()
+    sql.execute("DELETE FROM translations")        # as if deleted from another tab
+    expect(cancel).to_be_hidden()                  # the next poll removes the card
+    expect(page.get_by_role("alert")).to_be_hidden()
+    pipeline.CANCEL.set()                          # let the orphaned job end
