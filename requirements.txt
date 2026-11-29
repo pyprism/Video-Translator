@@ -1,5 +1,5 @@
 # Pinned to tested versions. numpy and scipy dropped Python 3.11 in newer releases.
-fastapi==0.143.0
+fastapi==0.165.0
 uvicorn[standard]==0.54.0
 python-multipart==0.0.32
 python-dotenv==1.2.4
