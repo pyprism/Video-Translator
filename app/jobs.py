@@ -8,7 +8,10 @@ import time
 import uuid
 from pathlib import Path
 
+from sqlalchemy import select, update
+
 from . import config, db, image, pipeline
+from .db import Item, Translation
 from .languages import LANGUAGES
 
 MEDIA_DIR = config.DATA_DIR / "media"
@@ -22,11 +25,16 @@ def item_dir(item_id: str) -> Path:
     return MEDIA_DIR / item_id
 
 
-def enqueue(item, lang_code: str) -> str:
+def _set(*conditions, **values) -> int:
+    """Update the translations matching all conditions. Returns how many changed."""
+    return db.execute(update(Translation).where(*conditions).values(**values))
+
+
+def enqueue(item: Item, lang_code: str) -> str:
     tid = uuid.uuid4().hex
-    ext = ".png" if item["kind"] == "image" else ".mp4"
-    db.execute("INSERT INTO translations (id, item_id, lang, filename, status, stage, created) "
-               "VALUES (?, ?, ?, ?, 'queued', 'Queued', ?)", tid, item["id"], lang_code, tid + ext, time.time())
+    ext = ".png" if item.kind == "image" else ".mp4"
+    db.add(Translation(id=tid, item_id=item.id, lang=lang_code, filename=tid + ext,
+                       status="queued", stage="Queued", created=time.time()))
     _queue.put(tid)
     return tid
 
@@ -34,8 +42,8 @@ def enqueue(item, lang_code: str) -> str:
 def cancel(tid: str) -> bool:
     """Cancel a queued or running translation. False if it is neither."""
     with _lock:
-        if db.execute("UPDATE translations SET status='error', stage='Cancelled', error='Cancelled' "
-                      "WHERE id=? AND status='queued'", tid):
+        if _set(Translation.id == tid, Translation.status == "queued",
+                status="error", stage="Cancelled", error="Cancelled"):
             return True
         if tid != _current:
             return False
@@ -47,34 +55,33 @@ def _run(tid: str) -> None:
     global _current
     with _lock:
         # Claim atomically: a translation deleted while queued is simply skipped.
-        if not db.execute("UPDATE translations SET status='running', stage='Starting' "
-                          "WHERE id=? AND status='queued'", tid):
+        if not _set(Translation.id == tid, Translation.status == "queued",
+                    status="running", stage="Starting"):
             return
         _current = tid
         pipeline.CANCEL.clear()
-    row = db.one("SELECT t.*, i.kind, i.filename AS source FROM translations t "
-                 "JOIN items i ON i.id = t.item_id WHERE t.id=?", tid)
-    d = item_dir(row["item_id"])
-    work, out = d / f"work-{tid}", d / row["filename"]
+    row = db.get(Translation, tid)
+    item = db.get(Item, row.item_id)
+    d = item_dir(item.id)
+    work, out = d / f"work-{tid}", d / row.filename
 
-    def update(stage: str, progress: float) -> None:
+    def report(stage: str, progress: float) -> None:
         pipeline.check_cancelled()
-        db.execute("UPDATE translations SET stage=?, progress=? WHERE id=?", stage, round(progress, 3), tid)
+        _set(Translation.id == tid, stage=stage, progress=round(progress, 3))
 
     try:
-        lang = LANGUAGES[row["lang"]]
-        if row["kind"] == "image":
-            segments = image.translate_image(d / row["source"], out, lang, update)
+        lang = LANGUAGES[row.lang]
+        if item.kind == "image":
+            segments = image.translate_image(d / item.filename, out, lang, report)
         else:
-            segments = pipeline.process(d / row["source"], work, out, lang, update)
+            segments = pipeline.process(d / item.filename, work, out, lang, report)
         pipeline.check_cancelled()
-        db.execute("UPDATE translations SET status='done', stage='Done', progress=1, segments=? WHERE id=?",
-                   json.dumps(segments, ensure_ascii=False), tid)
+        _set(Translation.id == tid, status="done", stage="Done", progress=1,
+             segments=json.dumps(segments, ensure_ascii=False))
     except Exception as e:  # report any failure to the UI
         out.unlink(missing_ok=True)
         stage = "Cancelled" if isinstance(e, pipeline.Cancelled) else "Failed"
-        db.execute("UPDATE translations SET status='error', stage=?, error=? WHERE id=?",
-                   stage, str(e)[:500], tid)
+        _set(Translation.id == tid, status="error", stage=stage, error=str(e)[:500])
     finally:
         shutil.rmtree(work, ignore_errors=True)
         with _lock:
@@ -93,8 +100,8 @@ def _worker() -> None:
 
 def clean_leftovers() -> None:
     """Remove what an interrupted run left behind. Finished files are never touched."""
-    for row in db.all_("SELECT item_id, filename FROM translations WHERE status != 'done'"):
-        (item_dir(row["item_id"]) / row["filename"]).unlink(missing_ok=True)
+    for row in db.all_(select(Translation).where(Translation.status != "done")):
+        (item_dir(row.item_id) / row.filename).unlink(missing_ok=True)
     for work in MEDIA_DIR.glob("*/work-*"):
         shutil.rmtree(work, ignore_errors=True)
     for part in (config.DATA_DIR / "fonts").glob("*.part"):
@@ -107,6 +114,6 @@ def start() -> None:
     clean_leftovers()
     TMP_DIR.mkdir(exist_ok=True)
     tempfile.tempdir = str(TMP_DIR)
-    db.execute("UPDATE translations SET status='error', stage='Failed', "
-               "error='Server restarted while processing' WHERE status IN ('queued', 'running')")
+    _set(Translation.status.in_(("queued", "running")),
+         status="error", stage="Failed", error="Server restarted while processing")
     threading.Thread(target=_worker, daemon=True).start()
