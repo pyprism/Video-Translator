@@ -59,8 +59,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0      # the playbook clones this checkout
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      # not pipx: the runner image already has a root-owned ansible-core there
       - name: Install Ansible
-        run: pipx install --force ansible-core
+        run: pip install ansible-core
       - name: Deploy twice with the playbook
         working-directory: deployment
         run: |
