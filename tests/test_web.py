@@ -2,12 +2,12 @@
 import json
 import threading
 
-import pytest
 from fastapi import HTTPException
 from starlette.formparsers import FormParser, MultiPartParser
 
-from app import auth, config, db
-from tests.conftest import HX, upload
+from app import auth, config
+from tests import sql
+from tests.conftest import upload
 
 
 def chunks(total: int):
@@ -57,7 +57,7 @@ def test_upload_request_limit(admin, monkeypatch):
     head = b'--b\r\nContent-Disposition: form-data; name="files"; filename="a.mp4"\r\n\r\n'
     r = admin.post("/admin/upload", content=iter([head, *chunks(3 * 1024 * 1024)]), headers=multipart)
     assert r.status_code == 413
-    assert db.one("SELECT * FROM items") is None
+    assert sql.one("SELECT * FROM items") is None
 
 
 def test_partial_upload_reports_rejected_files(admin, png):
@@ -66,14 +66,14 @@ def test_partial_upload_reports_rejected_files(admin, png):
     assert r.status_code == 200
     message = json.loads(r.headers["hx-trigger"])["uploadPartial"]["message"]
     assert "1 of 2" in message and "বাংলা.txt: unsupported" in message
-    assert db.one("SELECT COUNT(*) FROM items")[0] == 1
+    assert sql.one("SELECT COUNT(*) FROM items")[0] == 1
 
 
 def shared(admin, png) -> str:
     upload(admin, png, "pic.png")
-    item = db.one("SELECT * FROM items")
+    item = sql.one("SELECT * FROM items")
     admin.post("/admin/shares", data={"item_id": item["id"], "tid": ""})
-    return db.one("SELECT * FROM shares")["token"]
+    return sql.one("SELECT * FROM shares")["token"]
 
 
 def test_share_head_cache_and_not_found_page(admin, anon, png):
@@ -92,28 +92,28 @@ def test_share_head_cache_and_not_found_page(admin, anon, png):
 
 def test_concurrent_share_creation_makes_one_link(admin, png):
     upload(admin, png, "pic.png")
-    data = {"item_id": db.one("SELECT * FROM items")["id"], "tid": ""}
+    data = {"item_id": sql.one("SELECT * FROM items")["id"], "tid": ""}
     threads = [threading.Thread(target=admin.post, args=("/admin/shares",), kwargs={"data": data})
                for _ in range(8)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert db.one("SELECT COUNT(*) FROM shares")[0] == 1
+    assert sql.one("SELECT COUNT(*) FROM shares")[0] == 1
 
 
 def test_revoke_removes_old_duplicates(admin, anon, png):
     token = shared(admin, png)
-    row = db.one("SELECT * FROM shares")
-    db.execute("INSERT INTO shares VALUES ('older-duplicate', ?, NULL, 0)", row["item_id"])
+    row = sql.one("SELECT * FROM shares")
+    sql.execute("INSERT INTO shares VALUES ('older-duplicate', ?, NULL, 0)", row["item_id"])
     admin.delete(f"/admin/shares/{token}")
     assert anon.get("/s/older-duplicate").status_code == 404
 
 
 def test_pagination_and_search(admin):
     for i in range(30):
-        db.execute("INSERT INTO items VALUES (?, 'image', ?, 'original.png', 1, ?)", f"i{i}", f"photo {i:02}.png", i)
-    db.execute("INSERT INTO items VALUES ('p', 'image', '100%_sure.png', 'original.png', 1, -1)")
+        sql.execute("INSERT INTO items VALUES (?, 'image', ?, 'original.png', 1, ?)", f"i{i}", f"photo {i:02}.png", i)
+    sql.execute("INSERT INTO items VALUES ('p', 'image', '100%_sure.png', 'original.png', 1, -1)")
     first, second = admin.get("/admin").text, admin.get("/admin?page=2").text
     assert "photo 29" in first and "photo 05" not in first and "Page 1 of 2" in first
     assert "photo 05" in second and "photo 29" not in second

@@ -1,11 +1,12 @@
 import io
 
-from app import db, jobs
+from app import jobs
+from tests import sql
 from tests.conftest import upload, wait
 
 
 def only(table):
-    return db.one(f"SELECT * FROM {table}")
+    return sql.one(f"SELECT * FROM {table}")
 
 
 def test_dashboard_shows_storage(admin):
@@ -57,7 +58,7 @@ def test_translate_image_and_share(admin, anon, png, fake_models):
     token = only("shares")["token"]
     assert f"/s/{token}" in r.text
     admin.post("/admin/shares", data={"item_id": t["item_id"], "tid": t["id"]})
-    assert len(db.all_("SELECT * FROM shares")) == 1
+    assert len(sql.all_("SELECT * FROM shares")) == 1
 
     assert anon.get(f"/s/{token}").status_code == 200
     assert anon.get(f"/s/{token}/file").content == output.content
@@ -117,7 +118,7 @@ def test_failed_translation_reports_error(admin, png, fake_models, monkeypatch):
 def test_cannot_delete_while_running(admin, png):
     upload(admin, png, "pic.png")
     item = only("items")
-    db.execute("INSERT INTO translations (id, item_id, lang, filename, status, stage, created) "
+    sql.execute("INSERT INTO translations (id, item_id, lang, filename, status, stage, created) "
                "VALUES ('r', ?, 'spa', 'r.png', 'running', 'x', 0)", item["id"])
     assert admin.delete(f"/admin/items/{item['id']}").status_code == 409
     assert admin.delete("/admin/translations/r").status_code == 409
