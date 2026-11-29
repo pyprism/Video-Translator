@@ -47,6 +47,15 @@ def probe_duration(path: Path) -> float:
     return float(out.strip())
 
 
+def video_duration(video: Path, wav: Path) -> float:
+    """Length from the container. Streamed webm/mkv files (browser recordings) record none ("N/A"),
+    so the length of the extracted audio stands in."""
+    try:
+        return probe_duration(video)
+    except ValueError:
+        return probe_duration(wav)
+
+
 def has_audio(path: Path) -> bool:
     out = run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
                "stream=codec_type", "-of", "csv=p=0", str(path)]).stdout
@@ -180,8 +189,9 @@ class Tts:
         with cls._lock:
             if lang.code not in cls._models:
                 with warnings.catch_warnings():
-                    # transformers' VITS code still calls torch.jit.script at import; harmless
-                    warnings.filterwarnings("ignore", message=r"`torch\.jit\.script` is deprecated")
+                    # transformers' VITS code still calls torch.jit.script at import; harmless.
+                    # Python 3.14+ words the warning differently.
+                    warnings.filterwarnings("ignore", message=r"`torch\.jit\.script` is (deprecated|not supported)")
                     from transformers import AutoTokenizer, VitsModel
                 cls._models[lang.code] = (AutoTokenizer.from_pretrained(lang.tts_model),
                                           VitsModel.from_pretrained(lang.tts_model).eval())
@@ -244,9 +254,9 @@ def process(video: Path, work: Path, out: Path, lang: Lang, update) -> list[dict
     work.mkdir(exist_ok=True)
 
     update("Extracting audio", 0.01)
-    dur = probe_duration(video)
     wav = work / "audio.wav"
     extract_audio(video, wav)
+    dur = video_duration(video, wav)
 
     segs = speech_segments(wav, dur)
     if not segs:
