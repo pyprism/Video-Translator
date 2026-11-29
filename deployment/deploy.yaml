@@ -30,7 +30,7 @@
   become: true
   gather_facts: false    # gathered below, once Python is known to exist
   vars:
-    source_dir: "{{ playbook_dir }}/.."
+    code_dir: "{{ deploy_dir }}/src"    # git checkout; .env and compose run from here
     compose_project: video-translator
     compose: "docker compose -p {{ compose_project }}"
     marker: .video-translator      # written into deploy_dir so later runs know it is ours
@@ -54,7 +54,7 @@
   tasks:
     - name: Install prerequisites
       ansible.builtin.apt:
-        name: [ca-certificates, curl, python3-debian]
+        name: [ca-certificates, curl, git, python3-debian]
         update_cache: true
         cache_valid_time: 3600
 
@@ -189,60 +189,56 @@
         group: "{{ account.group }}"
         mode: "0644"
 
-    - name: Copy the application
+    # git_repo and git_version are optional in secret.yaml. HEAD is the repository's default branch.
+    # Owned by root (git refuses to work in another user's checkout); local edits are overwritten.
+    - name: Look for an earlier checkout
+      ansible.builtin.stat:
+        path: "{{ code_dir }}/.git"
+      register: checkout_before
+
+    - name: Get the code
       block:
-        - name: Create local temporary file
-          ansible.builtin.tempfile:
-            suffix: .tar.gz
-          register: bundle
-          delegate_to: localhost
-          become: false
-
-        - name: Pack application source
-          ansible.builtin.command:
-            argv: [tar, -czf, "{{ bundle.path }}", -C, "{{ source_dir }}", --exclude=__pycache__,
-                   --exclude=.DS_Store, app, requirements.txt, Dockerfile, docker-compose.yml, docker-compose.tailscale.yml,
-                   .dockerignore]
-          environment:
-            COPYFILE_DISABLE: "1"    # no macOS ._ files
-          delegate_to: localhost
-          become: false
-          changed_when: false
-
-        - name: Remove old code so deleted files do not linger
+        - name: Clone or update the application
+          ansible.builtin.git:
+            repo: "{{ git_repo | default('https://github.com/pyprism/Video-Translator.git', true) }}"
+            version: "{{ git_version | default('HEAD', true) }}"
+            dest: "{{ code_dir }}"
+            force: true
+          register: checkout
+      rescue:
+        # a half-made first clone (e.g. of a still empty repository) would break every later run
+        - name: Remove the unfinished first clone
           ansible.builtin.file:
-            path: "{{ deploy_dir }}/app"
+            path: "{{ code_dir }}"
             state: absent
+          when: not checkout_before.stat.exists
 
-        - name: Unpack on the server
-          ansible.builtin.unarchive:
-            src: "{{ bundle.path }}"
-            dest: "{{ deploy_dir }}"
-            owner: "{{ deploy_user }}"
-            group: "{{ account.group }}"
-
-      always:
-        - name: Remove local temporary file
-          ansible.builtin.file:
-            path: "{{ bundle.path }}"
-            state: absent
-          delegate_to: localhost
-          become: false
-          when: bundle.path is defined
+        - name: Report the failure
+          ansible.builtin.fail:
+            msg: >-
+              Could not get the code. Has it been pushed, and does git_version exist?
+              git said: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg) }}
 
     - name: Write .env
       ansible.builtin.template:
         src: env.j2
-        dest: "{{ deploy_dir }}/.env"
+        dest: "{{ code_dir }}/.env"
         owner: "{{ deploy_user }}"
         group: "{{ account.group }}"
         mode: "0600"
       no_log: true
 
+    # earlier versions copied the source straight into deploy_dir, including a .env with secrets
+    - name: Remove files left by copy-based deployments
+      ansible.builtin.file:
+        path: "{{ deploy_dir }}/{{ item }}"
+        state: absent
+      loop: [app, requirements.txt, Dockerfile, docker-compose.yml, docker-compose.tailscale.yml, .dockerignore, .env]
+
     - name: Build and start (the first build downloads about 2 GB and takes a while)
       ansible.builtin.command:
         cmd: "{{ compose }} up -d --build --remove-orphans --wait --wait-timeout 300"
-        chdir: "{{ deploy_dir }}"
+        chdir: "{{ code_dir }}"
       register: up
       changed_when: "'Recreate' in up.stderr or 'Started' in up.stderr or 'Created' in up.stderr"
 
@@ -265,7 +261,7 @@
       ansible.builtin.command:
         argv: [docker, compose, -p, "{{ compose_project }}", exec, -T, app, python, -c,
                "import httpx; from app import config; httpx.get(config.OLLAMA_URL + '/api/tags', timeout=10).raise_for_status()"]
-        chdir: "{{ deploy_dir }}"
+        chdir: "{{ code_dir }}"
       register: ollama
       changed_when: false
       failed_when: false
@@ -280,7 +276,7 @@
     - name: Done
       ansible.builtin.debug:
         msg: >-
-          Running. Listening on {{ app_env.BIND_ADDRESS | default('127.0.0.1', true) }}:{{ app_env.PORT | default(8000, true) }}.
+          Running commit {{ checkout.after[:12] }}. Listening on {{ app_env.BIND_ADDRESS | default('127.0.0.1', true) }}:{{ app_env.PORT | default(8000, true) }}.
           {% if app_env.BIND_ADDRESS | default('127.0.0.1', true) == '127.0.0.1' %}
           Not public yet: add an HTTPS reverse proxy, or tunnel with
           ssh -p {{ vps_port | default(22) }} -L 8000:127.0.0.1:{{ app_env.PORT | default(8000, true) }} {{ deploy_user }}@{{ vps_host }}

@@ -1,3 +1,12 @@
+[tool.ruff]
+target-version = "py311"    # oldest supported, see run.sh
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]    # real errors only, no style rules
+
+[tool.ruff.lint.per-file-ignores]
+"tests/conftest.py" = ["E402"]    # environment must be set before the app is imported
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
