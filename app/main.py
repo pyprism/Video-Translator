@@ -1,5 +1,6 @@
 """FastAPI app: password-protected admin library (htmx) and public share pages."""
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -14,11 +15,13 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from PIL import Image
+from sqlalchemy import String, delete, exists, func, insert, literal, select, update
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import auth, config, db, jobs
+from .db import Item, Share, Translation
 from .limits import BodyLimit
 from .languages import LANGUAGES
 
@@ -120,14 +123,14 @@ def logout():
 # ---------- helpers ----------
 
 def get_item(item_id: str):
-    item = db.one("SELECT * FROM items WHERE id=?", item_id)
+    item = db.get(Item, item_id)
     if not item:
         raise HTTPException(404, "Not found")
     return item
 
 
 def get_translation(tid: str):
-    row = db.one("SELECT * FROM translations WHERE id=?", tid)
+    row = db.get(Translation, tid)
     if not row:
         raise HTTPException(404, "Not found")
     return row
@@ -138,34 +141,40 @@ def share_url(request: Request, token: str) -> str:
     return f"{base}/s/{token}"
 
 
+def shares_of(item_id: str, tid: str | None) -> tuple:
+    """Conditions matching the links to one file; tid None means the original."""
+    return Share.item_id == item_id, Share.translation_id.is_not_distinct_from(tid)
+
+
 def find_share(item_id: str, tid: str | None):
-    return db.one("SELECT * FROM shares WHERE item_id=? AND translation_id IS ?", item_id, tid)
+    return db.first(select(Share).where(*shares_of(item_id, tid)))
 
 
 def share_ctx(request: Request, item_id: str, tid: str | None) -> dict:
     share = find_share(item_id, tid)
-    return {"item_id": item_id, "tid": tid, "token": share["token"] if share else None,
-            "url": share_url(request, share["token"]) if share else None}
+    return {"item_id": item_id, "tid": tid, "token": share.token if share else None,
+            "url": share_url(request, share.token) if share else None}
 
 
 def translation_ctx(request: Request, item, row) -> dict:
-    segments = json.loads(row["segments"] or "[]")
+    segments = json.loads(row.segments or "[]")
     return {"item": item, "t": row, "segments": segments,
             "skipped": sum(1 for s in segments if s.get("skipped")),
-            "lang_name": LANGUAGES[row["lang"]].name if row["lang"] in LANGUAGES else row["lang"],
-            "share": share_ctx(request, item["id"], row["id"])}
+            "lang_name": LANGUAGES[row.lang].name if row.lang in LANGUAGES else row.lang,
+            "share": share_ctx(request, item.id, row.id)}
 
 
 def storage_stats() -> dict:
     disk = shutil.disk_usage(config.DATA_DIR)
     library = 0
-    for f in jobs.MEDIA_DIR.rglob("*"):
-        try:
-            if f.is_file():
-                library += f.stat().st_size
-        except OSError:      # the worker may remove temp files while we scan
-            pass
-    counts = dict(db.all_("SELECT kind, COUNT(*) FROM items GROUP BY kind"))
+    for folder, _, names in os.walk(jobs.MEDIA_DIR):      # skips folders that vanish during the scan
+        for name in names:
+            try:
+                library += os.stat(os.path.join(folder, name)).st_size
+            except OSError:      # the worker may remove temp files while we scan
+                pass
+    with db.session() as s:
+        counts = dict(s.execute(select(Item.kind, func.count()).group_by(Item.kind)).all())
     return {"total": disk.total, "used": disk.used, "free": disk.free, "library": library,
             "percent": round(disk.used / disk.total * 100) if disk.total else 0,
             "videos": counts.get("video", 0), "images": counts.get("image", 0)}
@@ -177,19 +186,17 @@ def storage_stats() -> dict:
 def dashboard(request: Request, kind: str = "", q: str = "", page: int = 1):
     kind = kind if kind in ("image", "video") else ""
     q = q.strip()[:200]
-    clauses, args = [], []
+    filters = []
     if kind:
-        clauses.append("kind=?")
-        args.append(kind)
+        filters.append(Item.kind == kind)
     if q:
-        clauses.append("name LIKE ? ESCAPE '!'")
-        args.append("%" + q.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%")
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    total = db.one(f"SELECT COUNT(*) FROM items {where}", *args)[0]
-    pages = max(1, -(-total // PAGE_SIZE))
-    page = min(max(page, 1), pages)
-    items = db.all_(f"SELECT * FROM items {where} ORDER BY created DESC LIMIT ? OFFSET ?",
-                    *args, PAGE_SIZE, (page - 1) * PAGE_SIZE)
+        filters.append(Item.name.contains(q, autoescape=True))     # % and _ are matched literally
+    with db.session() as session:
+        total = session.scalar(select(func.count()).select_from(Item).where(*filters))
+        pages = max(1, -(-total // PAGE_SIZE))
+        page = min(max(page, 1), pages)
+        items = list(session.scalars(select(Item).where(*filters).order_by(Item.created.desc())
+                                     .limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)))
 
     def link(**changes) -> str:
         params = {"kind": kind, "q": q, "page": page} | changes
@@ -230,14 +237,17 @@ def save_upload(upload: UploadFile, lang: str) -> str | None:
         if kind == "image":
             with Image.open(path) as img:
                 img.verify()
+            # verify() misses cut-off JPEGs; only decoding finds them. A verified image must be reopened.
+            with Image.open(path) as img:
+                img.load()
         else:
             probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                     "stream=codec_type", "-of", "csv=p=0", str(path)],
                                    capture_output=True, text=True, timeout=60)
             if probe.returncode != 0 or "video" not in probe.stdout:
                 raise ValueError("no video stream")
-        db.execute("INSERT INTO items VALUES (?, ?, ?, ?, ?, ?)",
-                   item_id, kind, name, path.name, path.stat().st_size, time.time())
+        db.add(Item(id=item_id, kind=kind, name=name, filename=path.name,
+                    size=path.stat().st_size, created=time.time()))
     except Exception:
         shutil.rmtree(d, ignore_errors=True)
         return f"{name}: not a valid {kind}, or it could not be saved"
@@ -271,14 +281,15 @@ async def upload(request: Request):
 @admin.get("/items/{item_id}")
 def item_page(request: Request, item_id: str):
     item = get_item(item_id)
-    rows = db.all_("SELECT * FROM translations WHERE item_id=? ORDER BY created DESC", item_id)
+    rows = db.all_(select(Translation).where(Translation.item_id == item_id)
+                   .order_by(Translation.created.desc()))
     return render(request, "item.html", item=item, default_lang=config.DEFAULT_LANG,
                   translations=[translation_ctx(request, item, r) for r in rows],
                   share=share_ctx(request, item_id, None))
 
 
 def file_response(item, filename: str, download_name: str, download: bool) -> FileResponse:
-    path = jobs.item_dir(item["id"]) / filename
+    path = jobs.item_dir(item.id) / filename
     if not path.is_file():
         raise HTTPException(404, "Not found")
     return FileResponse(path, filename=download_name,
@@ -286,13 +297,13 @@ def file_response(item, filename: str, download_name: str, download: bool) -> Fi
 
 
 def translated_name(item, row) -> str:
-    return f"{Path(item['name']).stem}_{row['lang']}{Path(row['filename']).suffix}"
+    return f"{Path(item.name).stem}_{row.lang}{Path(row.filename).suffix}"
 
 
 @admin.get("/items/{item_id}/file")
 def item_file(item_id: str, download: bool = False):
     item = get_item(item_id)
-    return file_response(item, item["filename"], item["name"], download)
+    return file_response(item, item.filename, item.name, download)
 
 
 @admin.post("/items/{item_id}/title")
@@ -302,7 +313,7 @@ def rename_item(item_id: str, title: str = Form("")):
     title = "".join(c for c in title if c.isprintable() and c not in "/\\").strip()[:200].strip()
     if not title:
         raise HTTPException(400, "Title cannot be empty")
-    db.execute("UPDATE items SET name=? WHERE id=?", title + Path(item["filename"]).suffix, item_id)
+    db.execute(update(Item).where(Item.id == item_id).values(name=title + Path(item.filename).suffix))
     return Response(headers={"HX-Refresh": "true"})
 
 
@@ -319,8 +330,8 @@ def translate(item_id: str, lang: str = Form(...)):
 def delete_item(item_id: str):
     get_item(item_id)
     # One statement, so the worker cannot claim a translation between check and delete.
-    if not db.execute("DELETE FROM items WHERE id=? AND NOT EXISTS "
-                      "(SELECT 1 FROM translations WHERE item_id=? AND status='running')", item_id, item_id):
+    running = exists().where(Translation.item_id == item_id, Translation.status == "running")
+    if not db.execute(delete(Item).where(Item.id == item_id, ~running)):
         raise HTTPException(409, "A translation is running. Delete it after it finishes.")
     shutil.rmtree(jobs.item_dir(item_id), ignore_errors=True)
     return Response(headers={"HX-Redirect": "/admin"})
@@ -330,17 +341,21 @@ def delete_item(item_id: str):
 
 @admin.get("/translations/{tid}")
 def translation_card(request: Request, tid: str):
-    row = get_translation(tid)
-    return render(request, "_translation.html", **translation_ctx(request, get_item(row["item_id"]), row))
+    row = db.get(Translation, tid)
+    if not row:
+        if request.headers.get("hx-request"):
+            return HTMLResponse("", 286)      # deleted elsewhere: htmx removes the card and stops polling
+        raise HTTPException(404, "Not found")
+    return render(request, "_translation.html", **translation_ctx(request, get_item(row.item_id), row))
 
 
 @admin.get("/translations/{tid}/file")
 def translation_file(tid: str, download: bool = False):
     row = get_translation(tid)
-    if row["status"] != "done":
+    if row.status != "done":
         raise HTTPException(409, "Output not ready")
-    item = get_item(row["item_id"])
-    return file_response(item, row["filename"], translated_name(item, row), download)
+    item = get_item(row.item_id)
+    return file_response(item, row.filename, translated_name(item, row), download)
 
 
 @admin.post("/translations/{tid}/cancel")
@@ -354,9 +369,9 @@ def cancel_translation(tid: str):
 @admin.delete("/translations/{tid}")
 def delete_translation(tid: str):
     row = get_translation(tid)
-    if not db.execute("DELETE FROM translations WHERE id=? AND status != 'running'", tid):
+    if not db.execute(delete(Translation).where(Translation.id == tid, Translation.status != "running")):
         raise HTTPException(409, "This translation is running. Cancel it or wait until it finishes.")
-    (jobs.item_dir(row["item_id"]) / row["filename"]).unlink(missing_ok=True)
+    (jobs.item_dir(row.item_id) / row.filename).unlink(missing_ok=True)
     return Response(headers={"HX-Refresh": "true"})
 
 
@@ -367,44 +382,43 @@ def create_share(request: Request, item_id: str = Form(...), tid: str = Form("")
     get_item(item_id)
     if tid:
         row = get_translation(tid)
-        if row["item_id"] != item_id or row["status"] != "done":
+        if row.item_id != item_id or row.status != "done":
             raise HTTPException(409, "Output not ready")
     # One statement, so a double click cannot create two links for the same file.
-    db.execute("INSERT INTO shares SELECT ?, ?, ?, ? WHERE NOT EXISTS "
-               "(SELECT 1 FROM shares WHERE item_id=? AND translation_id IS ?)",
-               secrets.token_urlsafe(16), item_id, tid or None, time.time(), item_id, tid or None)
+    values = select(literal(secrets.token_urlsafe(16)), literal(item_id), literal(tid or None, String),
+                    literal(time.time())).where(~exists().where(*shares_of(item_id, tid or None)))
+    db.execute(insert(Share).from_select(["token", "item_id", "translation_id", "created"], values))
     return render(request, "_share.html", share=share_ctx(request, item_id, tid or None))
 
 
 @admin.delete("/shares/{token}")
 def delete_share(request: Request, token: str):
-    share = db.one("SELECT * FROM shares WHERE token=?", token)
+    share = db.get(Share, token)
     if not share:
         raise HTTPException(404, "Not found")
     # every link to this file, including duplicates made by older versions
-    db.execute("DELETE FROM shares WHERE item_id=? AND translation_id IS ?",
-               share["item_id"], share["translation_id"])
-    return render(request, "_share.html", share=share_ctx(request, share["item_id"], share["translation_id"]))
+    db.execute(delete(Share).where(*shares_of(share.item_id, share.translation_id)))
+    return render(request, "_share.html", share=share_ctx(request, share.item_id, share.translation_id))
 
 
 # ---------- public (no account) ----------
 
 def resolve_share(token: str):
     """Returns (item, filename, download name) for exactly the one shared file."""
-    share = db.one("SELECT * FROM shares WHERE token=?", token)
+    share = db.get(Share, token)
     if not share:
         raise HTTPException(404, "This link does not exist or was revoked")
-    item = get_item(share["item_id"])
-    if not share["translation_id"]:
-        return item, item["filename"], item["name"]
-    row = get_translation(share["translation_id"])
-    return item, row["filename"], translated_name(item, row)
+    item = get_item(share.item_id)
+    if not share.translation_id:
+        return item, item.filename, item.name
+    row = get_translation(share.translation_id)
+    return item, row.filename, translated_name(item, row)
 
 
 @app.api_route("/s/{token}", methods=["GET", "HEAD"])
 def shared_page(request: Request, token: str):
     item, _, _ = resolve_share(token)
-    return render(request, "share.html", kind=item["kind"], name=item["name"], token=token)
+    return render(request, "share.html", kind=item.kind, name=item.name, token=token)
 
 
 @app.api_route("/s/{token}/file", methods=["GET", "HEAD"])
