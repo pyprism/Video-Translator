@@ -1,0 +1,46 @@
+# Tailscale sidecar: the app shares its network, so it can reach (and be reached from) your tailnet.
+# Enable in .env:
+#   TS_AUTHKEY=tskey-auth-...
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
+# Needs Docker Compose 2.24+ and /dev/net/tun on the host.
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: ${TS_HOSTNAME:-video-translator}
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"       # real interface, so the app needs no proxy settings
+      TS_ACCEPT_DNS: "true"       # resolve MagicDNS names such as host.tailnet.ts.net
+      TS_AUTH_ONCE: "true"        # keep the stored login across restarts
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    # the app has no network of its own, so its port is published here
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "tailscale", "ip", "-4"]    # succeeds once logged in
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  app:
+    network_mode: service:tailscale
+    ports: !reset []
+    extra_hosts: !reset []
+    environment:
+      TS_AUTHKEY: ""              # the app itself has no use for the key
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+
+volumes:
+  tailscale-state:

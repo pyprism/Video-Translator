@@ -1,0 +1,11 @@
+<section class="card" id="storage" hx-get="/admin/storage" hx-trigger="every 15s" hx-swap="outerHTML">
+  <h2>Storage</h2>
+  <div class="stats">
+    <div><b>{{ storage.free | size }}</b><span>available</span></div>
+    <div><b>{{ storage.used | size }}</b><span>used on disk</span></div>
+    <div><b>{{ storage.library | size }}</b><span>used by library</span></div>
+    <div><b>{{ storage.total | size }}</b><span>total</span></div>
+  </div>
+  <progress max="100" value="{{ storage.percent }}"></progress>
+  <p class="muted">Disk {{ storage.percent }}% used · {{ storage.videos }} video(s), {{ storage.images }} picture(s)</p>
+</section>

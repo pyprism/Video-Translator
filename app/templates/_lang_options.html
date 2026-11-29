@@ -1,0 +1,1 @@
+{% for code, l in LANGUAGES.items() %}<option value="{{ code }}" {% if code == default_lang %}selected{% endif %}>{{ l.name }}</option>{% endfor %}

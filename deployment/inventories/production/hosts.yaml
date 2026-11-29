@@ -1,0 +1,10 @@
+# Connection details come from group_vars/all/secret.yaml; nothing to edit here.
+all:
+  hosts:
+    vps:
+      ansible_host: "{{ vps_host }}"
+      ansible_port: "{{ vps_port | default(22) }}"
+      ansible_user: "{{ vps_ssh_user }}"
+      # empty password = SSH key login; empty key file = your ssh-agent / ~/.ssh defaults
+      ansible_password: "{{ vps_ssh_password | default('') }}"
+      ansible_ssh_private_key_file: "{{ vps_ssh_private_key_file | default('') }}"

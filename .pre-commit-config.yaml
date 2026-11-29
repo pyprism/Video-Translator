@@ -1,0 +1,28 @@
+# pip install -r requirements-dev.txt && pre-commit install
+# Newer hook versions: pre-commit autoupdate
+exclude: ^app/static/htmx\.min\.js$    # vendored
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+        args: [--unsafe]    # Compose uses the !reset tag
+      - id: check-added-large-files
+      - id: detect-private-key
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+  - repo: local
+    hooks:
+      - id: no-secrets-or-data
+        name: never commit .env, secret.yaml or data/
+        entry: remove these from the commit (git restore --staged <file>)
+        language: fail
+        files: '(^|/)(\.env|secret\.yaml)$|^data/'

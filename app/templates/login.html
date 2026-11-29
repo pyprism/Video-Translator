@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Log in · Video Translator{% endblock %}
+{% block body %}
+<form class="card narrow" method="post" action="/login">
+  <h1>Admin login</h1>
+  {% if error %}<p class="err">{{ error }}</p>{% endif %}
+  <p><label>Password <input type="password" name="password" required autofocus autocomplete="current-password"></label></p>
+  <p><button>Log in</button></p>
+</form>
+{% endblock %}

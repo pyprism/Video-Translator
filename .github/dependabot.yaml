@@ -1,0 +1,20 @@
+version: 2
+updates:
+- package-ecosystem: pip
+  directory: "/"
+  schedule:
+    interval: daily
+  target-branch: master
+- package-ecosystem: docker
+  directory: "/"
+  schedule:
+    interval: weekly
+  # Stay on this Python in the image until scikit-image and pyclipper ship wheels for 3.15:
+  # without them the image build fails. Remove this to be offered newer versions again.
+  ignore:
+    - dependency-name: "python"
+      update-types: ["version-update:semver-major", "version-update:semver-minor"]
+- package-ecosystem: "github-actions"
+  directory: "/"
+  schedule:
+    interval: "weekly"

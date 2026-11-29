@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block head %}
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+{% endblock %}
+{% block body %}
+<header>
+  <a class="brand" href="/admin">Video Translator</a>
+  <button class="ghost" hx-post="/admin/logout">Log out</button>
+</header>
+<div id="flash" class="err" role="alert" hidden></div>
+{% block content %}{% endblock %}
+{% endblock %}

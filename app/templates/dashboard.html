@@ -1,0 +1,58 @@
+{% extends "admin_base.html" %}
+{% block content %}
+{% include "_storage.html" %}
+
+<form class="card" id="upload" hx-post="/admin/upload" hx-encoding="multipart/form-data" hx-swap="none"
+      hx-disabled-elt="find button">
+  <h2>Upload</h2>
+  <p><input type="file" name="files" accept="image/*,video/*,.mkv" multiple required></p>
+  <p>
+    <label>Translate to
+      <select name="lang"><option value="">— don't translate —</option>{% include "_lang_options.html" %}</select>
+    </label>
+    <button>Upload</button>
+  </p>
+  <progress id="upload-progress" max="100" value="0" hidden></progress>
+</form>
+
+<nav class="tabs">
+  <a href="{{ link(kind='', page=1) }}" {% if not kind %}class="on"{% endif %}>All</a>
+  <a href="{{ link(kind='video', page=1) }}" {% if kind == "video" %}class="on"{% endif %}>Videos</a>
+  <a href="{{ link(kind='image', page=1) }}" {% if kind == "image" %}class="on"{% endif %}>Pictures</a>
+</nav>
+
+<form class="search" method="get" action="/admin" role="search">
+  {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+  <input type="search" name="q" value="{{ q }}" placeholder="Search titles" aria-label="Search titles">
+  <button>Search</button>
+</form>
+
+<div class="grid">
+  {% for item in items %}
+  <article class="card tile">
+    <a href="/admin/items/{{ item.id }}">
+      {% if item.kind == "image" %}
+      <img src="/admin/items/{{ item.id }}/file" alt="{{ item.name | title_of }}" loading="lazy">
+      {% else %}
+      <video src="/admin/items/{{ item.id }}/file#t=0.5" preload="metadata" muted></video>
+      {% endif %}
+      <span class="name">{{ item.name | title_of }}</span>
+    </a>
+    <p class="muted">{{ item.kind }} · {{ item.size | size }} · {{ item.created | date }}</p>
+    {% include "_rename.html" %}
+    <button class="danger" hx-delete="/admin/items/{{ item.id }}" hx-swap="none"
+            hx-confirm="Delete {{ item.name | title_of }}, its translations and share links?">Delete</button>
+  </article>
+  {% else %}
+  <p class="muted">{% if q %}No titles match.{% else %}Nothing here yet.{% endif %}</p>
+  {% endfor %}
+</div>
+
+{% if pages > 1 %}
+<nav class="pager">
+  {% if page > 1 %}<a href="{{ link(page=page - 1) }}">← Newer</a>{% endif %}
+  <span class="muted">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ link(page=page + 1) }}">Older →</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

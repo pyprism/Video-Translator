@@ -1,0 +1,12 @@
+<div class="share">
+  {% if share.token %}
+  <input type="text" readonly value="{{ share.url }}" aria-label="Public link">
+  <button type="button" data-copy="{{ share.url }}">Copy</button>
+  <a href="{{ share.url }}" target="_blank" rel="noopener">Open</a>
+  <button class="danger" hx-delete="/admin/shares/{{ share.token }}" hx-target="closest .share" hx-swap="outerHTML"
+          hx-confirm="Revoke this public link?">Revoke</button>
+  {% else %}
+  <button hx-post="/admin/shares" hx-vals='{{ {"item_id": share.item_id, "tid": share.tid or ""} | tojson }}'
+          hx-target="closest .share" hx-swap="outerHTML" hx-disabled-elt="this">Create public link</button>
+  {% endif %}
+</div>
