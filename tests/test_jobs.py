@@ -6,13 +6,14 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from app import config, db, image, jobs, pipeline
+from app import config, image, jobs, pipeline
 from app.languages import LANGUAGES
+from tests import sql
 from tests.conftest import UPLOAD_TMP, upload, wait
 
 
 def only(table):
-    return db.one(f"SELECT * FROM {table}")
+    return sql.one(f"SELECT * FROM {table}")
 
 
 def test_cancel_running_and_queued(admin, png, fake_models, monkeypatch):
@@ -29,7 +30,7 @@ def test_cancel_running_and_queued(admin, png, fake_models, monkeypatch):
     assert started.wait(30)
     item = only("items")["id"]
     admin.post(f"/admin/items/{item}/translate", data={"lang": "bn"})
-    second = db.one("SELECT id FROM translations WHERE id != ?", first)["id"]
+    second = sql.one("SELECT id FROM translations WHERE id != ?", first)["id"]
     assert "Cancel</button>" in admin.get(f"/admin/translations/{second}").text
 
     assert admin.post(f"/admin/translations/{second}/cancel").status_code == 200
@@ -46,7 +47,7 @@ def test_restart_removes_leftovers_only(admin, png):
     item = only("items")["id"]
     d = jobs.item_dir(item)
     for tid, status in (("half", "running"), ("good", "done")):
-        db.execute("INSERT INTO translations (id, item_id, lang, filename, status, stage, created) "
+        sql.execute("INSERT INTO translations (id, item_id, lang, filename, status, stage, created) "
                    "VALUES (?, ?, 'en', ?, ?, 'x', 0)", tid, item, f"{tid}.png", status)
         (d / f"{tid}.png").write_bytes(b"x")
     (d / "work-half").mkdir()
