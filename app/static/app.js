@@ -36,6 +36,13 @@ document.body.addEventListener('click', (e) => {
   }
 });
 
+document.body.addEventListener('htmx:afterRequest', (e) => {
+  const bar = document.getElementById('upload-progress');
+  if (!bar || e.detail.elt.id !== 'upload') return;
+  bar.hidden = true;
+  bar.value = 0;
+});
+
 // Some files of an upload were rejected: reload to show the saved ones, then report the rest.
 document.body.addEventListener('uploadPartial', (e) => {
   sessionStorage.setItem('flash', e.detail.message);
