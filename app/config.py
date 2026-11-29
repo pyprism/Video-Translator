@@ -37,7 +37,7 @@ FORWARDED_ALLOW_IPS = _str("FORWARDED_ALLOW_IPS", "127.0.0.1")
 
 OLLAMA_URL = _str("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 OLLAMA_MODEL = _str("OLLAMA_MODEL", "gemma4:e4b")
-OCR_LANGS = [l.strip() for l in _str("OCR_LANGS", "en,bn").split(",") if l.strip()]
+OCR_LANGS = [c.strip() for c in _str("OCR_LANGS", "en,bn").split(",") if c.strip()]
 FONT_PATH = _str("FONT_PATH")
 GLOSSARY_FILE = _path("GLOSSARY_FILE", "app/glossary.txt")
 DEFAULT_LANG = _str("DEFAULT_LANG", "bn")

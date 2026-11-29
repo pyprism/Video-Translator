@@ -1,5 +1,6 @@
 """Checks of the deployment files that need no server. CI also runs the playbook for real."""
 import re
+import subprocess
 from pathlib import Path
 
 import jinja2
@@ -27,14 +28,13 @@ def test_tailscale_key_enables_the_sidecar():
     assert "PORT='8000'" in env and "ADMIN_PASSWORD='it\\'s'" in env
 
 
-def test_everything_the_image_needs_is_shipped():
-    playbook = (ROOT / "deployment/deploy.yaml").read_text()
-    shipped = re.search(r"argv: \[tar,(.*?)\]", playbook, re.S)[1]
-    shipped = {part.strip() for part in shipped.split(",")}
+def test_everything_the_image_needs_is_in_git():
+    """The server builds from a clone, so an untracked or ignored file would be missing there."""
     dockerfile = (ROOT / "Dockerfile").read_text()
-    copied = [name for line in re.findall(r"^COPY (.+)$", dockerfile, re.M) for name in line.split()[:-1]]
+    copied = [name for line in re.findall(r"^COPY (.+)$", dockerfile, re.MULTILINE) for name in line.split()[:-1]]
     assert copied
     for name in copied:
         name = name.removeprefix("./")
-        assert name in shipped, name
+        tracked = subprocess.run(["git", "ls-files", "--", name], cwd=ROOT, capture_output=True, text=True, check=True)
+        assert tracked.stdout, name
         assert f"!{name}" in (ROOT / ".dockerignore").read_text(), name

@@ -184,7 +184,7 @@ def fit_text(text: str, path: str, w: int, h: int) -> tuple[ImageFont.FreeTypeFo
         font = ImageFont.truetype(path, size)
         lines = wrap(text, font, w)
         lh = int(size * LINE_GAP)
-        if len(lines) * lh <= h and all(font.getlength(l) <= w for l in lines):
+        if len(lines) * lh <= h and all(font.getlength(line) <= w for line in lines):
             return font, lines, lh
     font = ImageFont.truetype(path, MIN_FONT)
     return font, wrap(text, font, w), int(MIN_FONT * LINE_GAP)

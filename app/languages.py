@@ -21,7 +21,7 @@ class Lang:
         return any(c.isascii() and c.isalpha() for c in text)
 
 
-LANGUAGES: dict[str, Lang] = {l.code: l for l in [
+LANGUAGES: dict[str, Lang] = {lang.code: lang for lang in [
     Lang("bn", "Bengali", "NotoSansBengali", "ben", "\u0980-\u09ff"),
     Lang("en", "English", "NotoSans", "eng"),
 ]}
