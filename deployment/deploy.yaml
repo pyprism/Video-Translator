@@ -1,0 +1,289 @@
+---
+# ansible-playbook -i inventories/production deploy.yaml -K
+- name: Check configuration
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: secret.yaml is filled in
+      ansible.builtin.assert:
+        that:
+          - vps_host is defined and vps_host | length > 0
+          - vps_ssh_user is defined and vps_ssh_user | length > 0
+          - deploy_user is defined and deploy_user | length > 0
+          - deploy_dir is defined and deploy_dir.startswith('/') and deploy_dir.strip('/') | length > 0
+          - app_env is defined
+          - app_env.ADMIN_PASSWORD | default('', true) | length > 0
+          - app_env.ADMIN_PASSWORD != 'change-me'
+          - app_env.SECRET_KEY | default('', true) | length >= 32
+          - "'openssl' not in app_env.SECRET_KEY"
+          - deploy_user_public_key_file | default('') == '' or (deploy_user_public_key_file | expanduser) is file
+        fail_msg: >-
+          Create inventories/production/group_vars/all/secret.yaml from secret.yaml.example and set
+          vps_*, deploy_*, app_env.ADMIN_PASSWORD (not 'change-me') and app_env.SECRET_KEY.
+          deploy_user_public_key_file must exist on this machine, or be "".
+        quiet: true
+      delegate_to: localhost
+      become: false
+
+- name: Deploy Video Translator
+  hosts: all
+  become: true
+  gather_facts: false    # gathered below, once Python is known to exist
+  vars:
+    source_dir: "{{ playbook_dir }}/.."
+    compose_project: video-translator
+    compose: "docker compose -p {{ compose_project }}"
+    marker: .video-translator      # written into deploy_dir so later runs know it is ours
+    reserved_dirs: [/, /bin, /boot, /dev, /etc, /home, /lib, /lib64, /media, /mnt, /opt, /proc, /root, /run,
+                    /sbin, /srv, /sys, /tmp, /usr, /usr/local, /usr/local/bin, /var, /var/lib, /var/www]
+
+  pre_tasks:
+    - name: Install Python if the server image lacks it
+      ansible.builtin.raw: command -v python3 || (apt-get update && apt-get install -y python3)
+      register: python_check
+      changed_when: "'Setting up' in python_check.stdout"
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Only Debian and Ubuntu are supported
+      ansible.builtin.assert:
+        that: ansible_facts['distribution'] in ['Debian', 'Ubuntu']
+        quiet: true
+
+  tasks:
+    - name: Install prerequisites
+      ansible.builtin.apt:
+        name: [ca-certificates, curl, python3-debian]
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Check for Docker Compose
+      ansible.builtin.command: docker compose version
+      register: compose_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker from the official repository
+      when: compose_check.rc != 0
+      block:
+        - name: Add Docker apt repository
+          ansible.builtin.deb822_repository:
+            name: docker
+            types: [deb]
+            uris: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}"
+            suites: "{{ ansible_facts['distribution_release'] }}"
+            components: [stable]
+            signed_by: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg"
+
+        - name: Install Docker packages
+          ansible.builtin.apt:
+            name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+            update_cache: true
+
+    - name: Docker is running and starts on boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Check whether the deployment user exists
+      ansible.builtin.getent:
+        database: passwd
+      register: users_before
+
+    - name: Create deployment user (an existing user is left as it is)
+      ansible.builtin.user:
+        name: "{{ deploy_user }}"
+        shell: /bin/bash
+      when: deploy_user not in users_before.ansible_facts.getent_passwd
+
+    - name: Let the deployment user run docker
+      ansible.builtin.user:
+        name: "{{ deploy_user }}"
+        groups: docker
+        append: true
+      when: deploy_user_docker_group | default(true) | bool
+
+    - name: Read the deployment user's home and group
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ deploy_user }}"
+      register: account_entry
+
+    - name: Remember them
+      ansible.builtin.set_fact:
+        account:
+          group: "{{ account_entry.ansible_facts.getent_passwd[deploy_user][2] }}"
+          home: "{{ account_entry.ansible_facts.getent_passwd[deploy_user][4] }}"
+
+    - name: Allow passwordless SSH login for the deployment user
+      when: deploy_user_public_key_file | default('') | length > 0
+      block:
+        - name: Create .ssh directory
+          ansible.builtin.file:
+            path: "{{ account.home }}/.ssh"
+            state: directory
+            owner: "{{ deploy_user }}"
+            group: "{{ account.group }}"
+            mode: "0700"
+
+        - name: Authorize public key
+          ansible.builtin.lineinfile:
+            path: "{{ account.home }}/.ssh/authorized_keys"
+            line: "{{ lookup('ansible.builtin.file', deploy_user_public_key_file | expanduser) | trim }}"
+            create: true
+            owner: "{{ deploy_user }}"
+            group: "{{ account.group }}"
+            mode: "0600"
+
+    # The next tasks change the directory's owner and replace its app/ folder,
+    # so it must be new, empty, or an earlier deployment of this project.
+    - name: Look at the deployment directory
+      ansible.builtin.stat:
+        path: "{{ deploy_dir }}"
+      register: dir_before
+
+    - name: List its contents
+      ansible.builtin.find:
+        paths: "{{ deploy_dir }}"
+        file_type: any
+        hidden: true
+      register: dir_contents
+      when: dir_before.stat.exists
+
+    - name: Look for an earlier deployment
+      ansible.builtin.command:
+        argv: [grep, -qs, "image: video-translator", "{{ deploy_dir }}/docker-compose.yml"]
+      register: earlier
+      changed_when: false
+      failed_when: false
+
+    - name: Refuse a directory that belongs to something else
+      ansible.builtin.assert:
+        that:
+          - deploy_dir | normpath not in reserved_dirs
+          - deploy_dir | normpath != account.home | normpath
+          - not dir_before.stat.exists or dir_before.stat.isdir
+          - >-
+            not dir_before.stat.exists or dir_contents.files | length == 0 or earlier.rc == 0
+            or (dir_contents.files | map(attribute='path') | map('basename') | list) is contains(marker)
+        fail_msg: >-
+          deploy_dir {{ deploy_dir }} is a system or home directory, or already holds other files.
+          Use a directory of its own, such as /opt/video-translator.
+        quiet: true
+
+    - name: Create deployment directory
+      ansible.builtin.file:
+        path: "{{ deploy_dir }}"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ account.group }}"
+        mode: "0750"
+
+    - name: Mark the directory as a deployment of this project
+      ansible.builtin.copy:
+        dest: "{{ deploy_dir }}/{{ marker }}"
+        content: "Managed by Ansible.\n"
+        owner: "{{ deploy_user }}"
+        group: "{{ account.group }}"
+        mode: "0644"
+
+    - name: Copy the application
+      block:
+        - name: Create local temporary file
+          ansible.builtin.tempfile:
+            suffix: .tar.gz
+          register: bundle
+          delegate_to: localhost
+          become: false
+
+        - name: Pack application source
+          ansible.builtin.command:
+            argv: [tar, -czf, "{{ bundle.path }}", -C, "{{ source_dir }}", --exclude=__pycache__,
+                   --exclude=.DS_Store, app, requirements.txt, Dockerfile, docker-compose.yml, docker-compose.tailscale.yml,
+                   .dockerignore]
+          environment:
+            COPYFILE_DISABLE: "1"    # no macOS ._ files
+          delegate_to: localhost
+          become: false
+          changed_when: false
+
+        - name: Remove old code so deleted files do not linger
+          ansible.builtin.file:
+            path: "{{ deploy_dir }}/app"
+            state: absent
+
+        - name: Unpack on the server
+          ansible.builtin.unarchive:
+            src: "{{ bundle.path }}"
+            dest: "{{ deploy_dir }}"
+            owner: "{{ deploy_user }}"
+            group: "{{ account.group }}"
+
+      always:
+        - name: Remove local temporary file
+          ansible.builtin.file:
+            path: "{{ bundle.path }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+          when: bundle.path is defined
+
+    - name: Write .env
+      ansible.builtin.template:
+        src: env.j2
+        dest: "{{ deploy_dir }}/.env"
+        owner: "{{ deploy_user }}"
+        group: "{{ account.group }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Build and start (the first build downloads about 2 GB and takes a while)
+      ansible.builtin.command:
+        cmd: "{{ compose }} up -d --build --remove-orphans --wait --wait-timeout 300"
+        chdir: "{{ deploy_dir }}"
+      register: up
+      changed_when: "'Recreate' in up.stderr or 'Started' in up.stderr or 'Created' in up.stderr"
+
+    # only after a successful start, and only this project's untagged images
+    - name: Remove images replaced by this build
+      ansible.builtin.command:
+        argv: [docker, image, prune, --force, --filter, label=app=video-translator]
+      register: pruned
+      changed_when: "'deleted' in pruned.stdout"
+      when: docker_prune | default(true) | bool
+
+    - name: Remove build cache unused for a week (shared by all builds on this server)
+      ansible.builtin.command:
+        argv: [docker, builder, prune, --force, --filter, until=168h]
+      register: cache
+      changed_when: "'Total:\t0B' not in cache.stdout and cache.stdout | length > 0"
+      when: docker_prune | default(true) | bool
+
+    - name: Check that the app can reach Ollama
+      ansible.builtin.command:
+        argv: [docker, compose, -p, "{{ compose_project }}", exec, -T, app, python, -c,
+               "import httpx; from app import config; httpx.get(config.OLLAMA_URL + '/api/tags', timeout=10).raise_for_status()"]
+        chdir: "{{ deploy_dir }}"
+      register: ollama
+      changed_when: false
+      failed_when: false
+
+    - name: Warn if Ollama is unreachable
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: the app is running but cannot reach OLLAMA_URL, so translations will fail.
+          Check the address, firewall or VPN (e.g. Tailscale) on the VPS.
+      when: ollama.rc != 0
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: >-
+          Running. Listening on {{ app_env.BIND_ADDRESS | default('127.0.0.1', true) }}:{{ app_env.PORT | default(8000, true) }}.
+          {% if app_env.BIND_ADDRESS | default('127.0.0.1', true) == '127.0.0.1' %}
+          Not public yet: add an HTTPS reverse proxy, or tunnel with
+          ssh -p {{ vps_port | default(22) }} -L 8000:127.0.0.1:{{ app_env.PORT | default(8000, true) }} {{ deploy_user }}@{{ vps_host }}
+          {% else %}
+          Open http://{{ vps_host }}:{{ app_env.PORT | default(8000, true) }}
+          {% endif %}
